@@ -167,7 +167,7 @@ const ic=(n,cls='')=>`<svg class="ic ${cls}" viewBox="0 0 24 24" fill="none" str
 
 /* ================= 규칙 ================= */
 const ROLE={
- mafia:{n:'마피아',c:'red',bg:'#3a0f15',i:'gun',d:'밤마다 한 명을 제거합니다. 마피아 팀끼리 비밀 채팅을 할 수 있어요.'},
+ mafia:{n:'마피아',c:'red',bg:'#3a0f15',i:'gun',d:'밤마다 한 명을 제거합니다. 밤에만 마피아 팀끼리 비밀 채팅을 할 수 있어요.'},
  traitor:{n:'배신자',c:'red',bg:'#2a0c14',i:'mask',d:'겉으로는 시민입니다. 둘째 밤부터 마피아를 찾아 접선하면 마피아 팀이 됩니다.'},
  police:{n:'경찰',c:'blue',bg:'#0f1f3f',i:'search',d:'밤마다 한 명을 조사해 마피아인지 알아냅니다.'},
  doctor:{n:'의사',c:'em',bg:'#0b2e24',i:'med',d:'밤마다 한 명을 골라 마피아의 공격에서 살립니다.'},
@@ -239,7 +239,7 @@ document.addEventListener('visibilitychange',()=>Snd.vis());
 
 /* ================= 방장 게임 엔진 (방장 폰에서만 실행) ================= */
 let G=null;
-const H={peer:null,conns:{},timers:[],pushT:null,saveT:null,tick:null,lastChat:{}};
+const H={peer:null,conns:{},timers:[],pushT:null,saveT:null,tick:null,lastChat:{},botLast:{}};
 let sess=null;   // {host,pin,pid,key,name}
 const later=(fn,ms)=>{H.timers.push(setTimeout(fn,ms))};
 const clearLater=()=>{H.timers.forEach(clearTimeout);H.timers=[]};
@@ -286,7 +286,7 @@ function canWrite(p,ch){
   if(!p||p.left)return false;const ph=G.phase;
   if(ph==='lobby'||ph==='end')return ch==='all';
   if(ch==='all')return p.alive&&!['night','roles'].includes(ph)&&(ph!=='defense'||p.id===G.accused)&&G.hideDead!==p.id;
-  if(ch==='mafia')return p.alive&&evil(p);
+  if(ch==='mafia')return p.alive&&evil(p)&&ph==='night';   // 마피아 팀 채팅은 밤에만
   if(ch==='dead')return !p.alive&&G.hideDead!==p.id;
   return false;
 }
@@ -329,7 +329,7 @@ function handleMsg(m){
     const text=String(m.text||'').replace(/[\u0000-\u001f]/g,' ').trim().slice(0,200);if(!text)return;
     const ch=['all','mafia','dead'].includes(m.ch)?m.ch:'all';if(!canWrite(p,ch))return;
     const now=Date.now();if(now-(H.lastChat[p.id]||0)<350)return;H.lastChat[p.id]=now;
-    pushChat({ch,pid:p.id,from:p.name,text});return;
+    pushChat({ch,pid:p.id,from:p.name,text});if(!p.bot)botHear(p,ch,text);return;
   }
   if(m.type==='leave'){removePlayer(p.id,`${p.name}님이 방에서 나갔습니다.`);return}
   if(!p.alive)return;
@@ -370,17 +370,17 @@ function startGame(){
   const pool=shuffle(Object.entries(G.roles).flatMap(([r,k])=>Array(k).fill(r)).map(r=>r==='special'?pick(['soldier','politician']):r));
   G.players.forEach((p,i)=>{p.role=pool[i];p.alive=true;p.left=false});
   G.chat=G.chat.filter(m=>m.ch==='all'||m.ch==='sys');
-  Object.assign(G,{phase:'roles',round:0,picks:{},done:{},police:{},votes:{},lastSelf:{},winner:null,tally:null,cands:null,revote:false,hideDead:null,accused:null,cv:{},cvResult:null,contact:{},tsearch:{},shield:{},revealed:{},skip:{},
+  Object.assign(G,{phase:'roles',round:0,lastNight:null,picks:{},done:{},police:{},votes:{},lastSelf:{},winner:null,tally:null,cands:null,revote:false,hideDead:null,accused:null,cv:{},cvResult:null,contact:{},tsearch:{},shield:{},revealed:{},skip:{},
     timerEnd:Date.now()+SEC.roles*1000});
   fx('turn');
-  pushChat({ch:'mafia',text:'마피아 팀 전용 비밀 대화방입니다. 밤에도 여기서 작전을 짤 수 있어요.'});
+  pushChat({ch:'mafia',text:'마피아 팀 전용 비밀 대화방입니다. 밤에만 여기서 작전을 짤 수 있어요. (낮에는 읽기만 가능)'});
   G.players.filter(evil).forEach(p=>sendHistory(p.id));
   announce('직업이 배정되었습니다. 카드를 눌러 내 직업을 확인하세요.');
 }
 function startNight(){
   clearLater();G.round++;
   Object.assign(G,{phase:'night',picks:{},done:{},timerEnd:Date.now()+SEC.night*1000,tally:null,hideDead:null,accused:null,cv:{},cvResult:null,skip:{}});
-  fx('night');announce(LINES.night(G.round));scheduleBots();
+  fx('night');announce(LINES.night(G.round));scheduleBots();scheduleBotChat();
 }
 function resolveNight(){
   if(G.phase!=='night')return;clearLater();
@@ -389,24 +389,25 @@ function resolveNight(){
   const doc=alive().find(p=>p.role==='doctor'&&G.done[p.id]);
   const saved=doc?G.picks[doc.id]:null;
   if(doc&&saved===doc.id)G.lastSelf[doc.id]=G.round;
+  G.lastNight={killed:null};
   G.phase='day';G.timerEnd=0;fx('morning');announce(LINES.morning());
   if(target&&target===saved){const nm=P(target).name;later(()=>{fx('save');announce(LINES.saved(nm))},2500)}
   else if(target&&P(target).role==='soldier'&&!G.shield[target]){G.shield[target]=true;const nm=P(target).name;
     later(()=>{fx('gun');G.revealed[target]='soldier';announce(LINES.soldier(nm))},2500)}
-  else if(target){const v=P(target);v.alive=false;G.hideDead=v.id;   // 발표 전까지 사망 숨김
+  else if(target){const v=P(target);v.alive=false;G.lastNight={killed:v.name};G.hideDead=v.id;   // 발표 전까지 사망 숨김
     later(()=>{fx('gun');G.hideDead=null;announce(LINES.killed(v.name));sendHistory(v.id)},2500)}
   else later(()=>announce(LINES.quiet()),1500);
   commit();
   if(checkWin())return;
   later(startDiscuss,7000);
 }
-function startDiscuss(){if(G.phase!=='day')return;G.phase='discuss';G.skip={};G.skipGo=false;G.timerEnd=Date.now()+G.opt.discuss*1000;announce(LINES.discuss(G.opt.discuss))}
+function startDiscuss(){if(G.phase!=='day')return;G.phase='discuss';G.skip={};G.skipGo=false;G.timerEnd=Date.now()+G.opt.discuss*1000;announce(LINES.discuss(G.opt.discuss));scheduleBotChat()}
 function startVote(revote){
   clearLater();
   Object.assign(G,{phase:'vote',votes:{},timerEnd:Date.now()+SEC.vote*1000,revote:!!revote,accused:null,cv:{},cvResult:null,skip:{}});
   if(!revote)G.cands=alive().map(p=>p.id);
   fx('vote');if(revote)announce('동률이 나와 재투표합니다. 동률인 사람 중에서 고르세요.');else announce(LINES.vote());
-  scheduleBots();
+  scheduleBots();scheduleBotChat();
 }
 function tallyVotes(){
   if(G.phase!=='vote')return;clearLater();
@@ -425,7 +426,7 @@ function tallyVotes(){
   later(startDefense,2500);
 }
 function startDefense(){
-  clearLater();G.phase='defense';G.timerEnd=Date.now()+SEC.defense*1000;announce(LINES.defense(P(G.accused).name));
+  clearLater();G.phase='defense';G.timerEnd=Date.now()+SEC.defense*1000;announce(LINES.defense(P(G.accused).name));scheduleBotChat();
 }
 function startConfirm(){
   if(G.phase!=='defense')return;clearLater();
@@ -447,7 +448,7 @@ function winnerNow(){
 function checkWin(){
   const w=winnerNow();if(!w)return false;
   later(()=>{G.phase='end';G.winner=w;G.timerEnd=0;G.hideDead=null;fx('win');
-    announce(w==='citizen'?LINES.citizenWin():LINES.mafiaWin());G.players.forEach(p=>sendHistory(p.id))},5000);
+    announce(w==='citizen'?LINES.citizenWin():LINES.mafiaWin());G.players.forEach(p=>sendHistory(p.id));scheduleBotChat()},5000);
   return true;
 }
 function removePlayer(id,msg){
@@ -497,7 +498,66 @@ function botActOne(p){
 function scheduleBots(){alive().filter(p=>p.bot).forEach(p=>later(()=>botActOne(P(p.id)),2500+Math.random()*8000))}
 const BOTNAMES=['철수','영희','민수','지영','현우','수진','도윤','서연','하준','지아'];
 function addBot(){if(G.phase!=='lobby'||G.players.length>=G.target)return toast('참가 가능 인원이 다 찼어요.');const n=BOTNAMES.find(n=>!G.players.some(p=>p.name===n))||('봇'+uid().slice(0,3));
-  G.players.push({id:'bot_'+uid(),key:'',name:n,alive:true,role:null,bot:true});autoRoles();announce(`${n}(봇)님이 입장했습니다.`)}
+  const id='bot_'+uid();G.players.push({id,key:'',name:n,alive:true,role:null,bot:true});autoRoles();announce(`${n}(봇)님이 입장했습니다.`);
+  if(Math.random()<.7)botLater(id,'all',()=>pick(BOT_LINES.greet),1200+Math.random()*2500)}
+
+/* --- 봇 채팅 --- */
+const BOT_LINES={
+  greet:['안녕하세요!','ㅎㅇㅎㅇ','잘 부탁해요~','빨리 시작해요!'],
+  claim:['저는 시민이에요.','전 진짜 시민입니다.','저 아무 능력 없는 시민이에요 ㅠ','일단 저는 시민이에요. 다들 직업 말해 봐요.'],
+  sus:n=>pick([`${n}님 좀 수상한데요?`,`${n}님 아까부터 말이 없네요.`,`저는 ${n}님이 의심돼요.`,`${n}님 마피아 아니에요?`]),
+  dead:n=>pick([`${n}님 죽은 거 너무 아깝다...`,`마피아가 왜 ${n}님을 노렸을까요?`,`${n}님이 죽은 거 보면 경찰이었나?`]),
+  quiet:['아무도 안 죽었네요. 의사가 살렸나?','조용한 밤이었네요 다행이다'],
+  defend:['저 진짜 시민이에요! 믿어주세요.','저 죽이면 시민 손해예요...','억울합니다. 다시 한 번만 생각해 주세요!'],
+  deny:n=>pick([`${n}님, 저 아니에요!`,`${n}님 왜 저를 의심해요?`,`저 시민이라니까요 ${n}님 ㅠ`]),
+  plan:n=>pick([`오늘은 ${n}님 어때요?`,`${n}님 처리하죠.`,`${n}님이 경찰 같아요. 먼저 잡아요.`]),
+  picked:n=>pick([`저는 ${n}님 골랐어요.`,`${n}님으로 찍었어요.`]),
+  agree:n=>pick([`좋아요, ${n}님으로 가요.`,`ㅇㅋ ${n}님`]),
+  ghost:['아 억울하다...','마피아 누군지 너무 궁금하다','살아있는 사람들 잘 좀 해봐요 ㅋㅋ'],
+  gg:['gg','재밌었다!','한 판 더 해요!','아 아깝다 ㅋㅋ']
+};
+function botSay(id,ch,text){const p=G&&P(id);if(!p||!p.bot||!text||!canWrite(p,ch))return;
+  const last=H.botLast[id]=H.botLast[id]||[];if(last.includes(text))return;last.push(text);if(last.length>6)last.shift();   // 같은 말 반복 안 함
+  pushChat({ch,pid:p.id,from:p.name,text})}
+function botLater(id,ch,fn,ms){later(()=>{const p=G&&P(id);if(p)botSay(id,ch,typeof fn==='function'?fn(p):fn)},ms)}
+function botDiscussLine(p){
+  const o=alive().filter(t=>t.id!==p.id&&!(evil(p)&&evil(t)));const r=Math.random();
+  if(p.role==='police'){const hit=(G.police[p.id]||[]).filter(x=>x.mafia).map(x=>G.players.find(t=>t.name===x.name)).find(t=>t&&t.alive);
+    if(hit&&r<.6)return `저 경찰이에요. ${hit.name}님 조사했는데 마피아였어요!`}
+  if(G.lastNight&&r<.25)return G.lastNight.killed?BOT_LINES.dead(G.lastNight.killed):pick(BOT_LINES.quiet);
+  if(r<.45||!o.length)return pick(BOT_LINES.claim);
+  return BOT_LINES.sus(pick(o).name);
+}
+function scheduleBotChat(){
+  const ph=G.phase;
+  G.players.filter(p=>p.bot&&!p.left).forEach(b=>{
+    if(ph==='end'){if(Math.random()<.6)botLater(b.id,'all',()=>pick(BOT_LINES.gg),1500+Math.random()*5000);return}
+    if(!b.alive){if(Math.random()<.35)botLater(b.id,'dead',()=>pick(BOT_LINES.ghost),3000+Math.random()*15000);return}
+    if(ph==='night'&&evil(b)){
+      botLater(b.id,'mafia',p=>{if(G.picks[p.id]&&p.role==='mafia')return BOT_LINES.picked(P(G.picks[p.id]).name);
+        const o=alive().filter(t=>t.id!==p.id&&!evil(t));return o.length?BOT_LINES.plan(pick(o).name):null},2000+Math.random()*12000);
+    }else if(ph==='discuss'){
+      const span=Math.max(20,G.opt.discuss*.8)*1000;const n=1+Math.floor(Math.random()*3);
+      for(let i=0;i<n;i++)botLater(b.id,'all',botDiscussLine,2500+Math.random()*span);
+    }else if(ph==='defense'&&b.id===G.accused){
+      botLater(b.id,'all',()=>pick(BOT_LINES.defend),2000);botLater(b.id,'all',()=>pick(BOT_LINES.defend),12000+Math.random()*10000);
+    }else if(ph==='vote'&&Math.random()<.3){
+      botLater(b.id,'all',p=>{const v=G.votes[p.id];return v&&v!=='abstain'&&P(v)?`저는 ${P(v).name}님 찍었어요.`:null},6000+Math.random()*12000);
+    }
+  });
+}
+// 사람이 쓴 채팅에 봇이 반응 (이름이 불리면 해명 · 마피아 팀 채팅에서 지목하면 따라감)
+function botHear(from,ch,text){
+  if(ch==='all'&&['discuss','vote','defense'].includes(G.phase)){
+    alive().filter(b=>b.bot&&b.id!==from.id&&text.includes(b.name)&&Math.random()<.7).slice(0,2)
+      .forEach(b=>botLater(b.id,'all',()=>BOT_LINES.deny(from.name),1500+Math.random()*2500));
+  }
+  if(ch==='mafia'&&G.phase==='night'){
+    const t=alive().find(x=>!evil(x)&&text.includes(x.name));if(!t)return;
+    alive().filter(b=>b.bot&&b.role==='mafia'&&!G.done[b.id]).forEach(b=>later(()=>{
+      if(G.phase!=='night'||G.done[b.id]||!t.alive)return;botSay(b.id,'mafia',BOT_LINES.agree(t.name));handleMsg({type:'pick',pid:b.id,target:t.id})},1500+Math.random()*2500));
+  }
+}
 
 /* --- 상태 전송 --- */
 function pubState(){
