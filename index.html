@@ -447,8 +447,10 @@ function resolveConfirm(){
 }
 // 배신자: 접선 전에는 시민 팀으로 계산. 진짜 마피아가 전멸하면 시민 승리
 function winnerNow(){
-  const a=alive();const mafia=a.filter(p=>p.role==='mafia').length;const team=mafia+a.filter(linked).length;
-  if(mafia===0)return 'citizen';if(team>=a.length-team)return 'mafia';return null;
+  const a=alive();const mafia=a.filter(p=>p.role==='mafia').length;
+  // 표 수 기준 비교: 정치인은 2표로 계산
+  const team=a.filter(evil).reduce((s,p)=>s+weight(p),0);const rest=a.filter(p=>!evil(p)).reduce((s,p)=>s+weight(p),0);
+  if(mafia===0)return 'citizen';if(team>=rest)return 'mafia';return null;
 }
 function checkWin(){
   const w=winnerNow();if(!w)return false;
