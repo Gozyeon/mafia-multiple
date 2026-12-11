@@ -186,7 +186,7 @@ const SEC={roles:12,night:40,defense:40,vote:30,confirm:15};
 const PHASE={lobby:['LOBBY','대기실'],roles:['ROLES','직업 확인'],night:['NIGHT','밤'],day:['MORNING','아침'],discuss:['DAY','토론'],vote:['VOTE','투표'],defense:['DEFENSE','최후의 변론'],confirm:['FINAL VOTE','찬반 투표'],voteResult:['VERDICT','개표'],end:['GAME OVER','게임 종료']};
 const PEER_PREFIX='mafia-multiple-v1-';
 const BGM_REMOTE='https://gozyeon.github.io/mafia/bgm/';   // 이 저장소에 bgm 폴더가 없을 때 대신 쓰는 주소
-const BGM_MAP={lobby:'lobby',roles:null,night:'night',day:null,discuss:'day',vote:'vote',defense:'defense',confirm:'vote',voteResult:null,end:'lobby'};
+const BGM_MAP={lobby:'lobby',roles:'night',night:'night',day:'day',discuss:'day',vote:'vote',defense:'defense',confirm:'vote',voteResult:'vote',end:'lobby'};
 
 /* ================= 소리 (각 기기에서 재생) ================= */
 const Snd={
@@ -243,6 +243,7 @@ const H={peer:null,conns:{},timers:[],pushT:null,saveT:null,tick:null,lastChat:{
 let sess=null;   // {host,pin,pid,key,name}
 const later=(fn,ms)=>{H.timers.push(setTimeout(fn,ms))};
 const clearLater=()=>{H.timers.forEach(clearTimeout);H.timers=[]};
+const nextIn=(fn,ms)=>{G.timerEnd=Date.now()+ms;later(fn,ms)};   // 다음 단계까지 남은 시간을 타이머로 보여 줌
 const alive=()=>G.players.filter(p=>p.alive);
 const P=id=>G.players.find(p=>p.id===id);
 const shownAlive=p=>p.alive||G.hideDead===p.id;
@@ -262,7 +263,7 @@ const LINES={
   discuss:s=>`지금부터 ${s>=60?Math.round(s/60)+'분':s+'초'}간 토론합니다. 채팅으로 이야기하세요.`,
   vote:()=>pick(['투표를 시작합니다. 처형할 사람을 선택하세요.','투표 시간입니다. 가장 의심되는 사람을 고르세요.']),
   defense:nm=>`${nm}님, 최후의 변론을 하세요. (${SEC.defense}초 · ${nm}님만 채팅 가능)`,
-  confirm:nm=>`${nm}님을 처형하시겠습니까? 찬반 투표를 해 주세요.`,
+  confirm:nm=>`${nm}님을 처형하시겠습니까? 찬반 투표를 해 주세요. (찬성이 더 많아야 처형)`,
   executed:nm=>`${nm}님이 처형되었습니다.`,
   spared:nm=>`${nm}님은 처형되지 않았습니다.`,
   soldier:nm=>`${nm}님은 군인이었습니다! 마피아의 공격을 버텨냈습니다.`,
@@ -332,6 +333,7 @@ function handleMsg(m){
     pushChat({ch,pid:p.id,from:p.name,text});if(!p.bot)botHear(p,ch,text);return;
   }
   if(m.type==='leave'){removePlayer(p.id,`${p.name}님이 방에서 나갔습니다.`);return}
+  if(m.type==='endDefense'&&G.phase==='defense'&&p.id===G.accused){announce(`${p.name}님이 변론을 마쳤습니다.`);later(startConfirm,1500);return}
   if(!p.alive)return;
   if(m.type==='skip'&&G.phase==='discuss'){
     G.skip[p.id]=!G.skip[p.id];const n=alive().filter(x=>G.skip[x.id]).length;
@@ -399,7 +401,7 @@ function resolveNight(){
   else later(()=>announce(LINES.quiet()),1500);
   commit();
   if(checkWin())return;
-  later(startDiscuss,7000);
+  nextIn(startDiscuss,8000);commit();
 }
 function startDiscuss(){if(G.phase!=='day')return;G.phase='discuss';G.skip={};G.skipGo=false;G.timerEnd=Date.now()+G.opt.discuss*1000;announce(LINES.discuss(G.opt.discuss));scheduleBotChat()}
 function startVote(revote){
@@ -415,18 +417,21 @@ function tallyVotes(){
   alive().forEach(p=>{const v=G.votes[p.id];if(!v||v==='abstain')abst+=weight(p);else t[v]=(t[v]||0)+weight(p)});
   G.tally={t,abst};G.phase='voteResult';G.timerEnd=0;
   const max=Math.max(0,...Object.values(t));const top=Object.keys(t).filter(id=>t[id]===max);
-  if(max===0){announce('모두 기권해 아무도 처형되지 않았습니다.');later(startNight,6000);return}
+  const sum=Object.entries(t).filter(([,v])=>v>0).sort((a,b)=>b[1]-a[1]).map(([id,v])=>`${P(id).name} ${v}표`).concat(abst?[`기권 ${abst}`]:[]).join(' · ');
+  if(max===0){announce('모두 기권해 아무도 처형되지 않았습니다. 곧 밤이 됩니다.');nextIn(startNight,6000);commit();return}
   if(top.length>1){
-    if(!G.revote){announce('동률이 나왔습니다.');G.cands=top;later(()=>startVote(true),3500)}
-    else{announce('재투표에서도 동률이 나와 처형 없이 밤으로 넘어갑니다.');later(startNight,6000)}
-    return;
+    const names=top.map(id=>P(id).name+'님').join(', ');
+    if(!G.revote){announce(`${sum} — ${names}이 동률입니다. 동률인 사람 중에서 다시 투표합니다.`);G.cands=top;nextIn(()=>startVote(true),5000)}
+    else{announce(`${sum} — 재투표에서도 동률이 나와 아무도 처형되지 않았습니다. 곧 밤이 됩니다.`);nextIn(startNight,6000)}
+    commit();return;
   }
-  if(P(top[0]).role==='politician'){G.revealed[top[0]]='politician';announce(LINES.politician(P(top[0]).name));later(startNight,7000);return}
-  G.accused=top[0];announce(`${P(top[0]).name}님이 가장 많은 표를 받았습니다.`);
-  later(startDefense,2500);
+  const v=P(top[0]);
+  if(v.role==='politician'){G.revealed[v.id]='politician';announce(`${sum} — `+LINES.politician(v.name));nextIn(startNight,7000);commit();return}
+  G.accused=v.id;announce(`${sum} — ${v.name}님이 가장 많은 표를 받았습니다. 곧 최후의 변론이 시작됩니다.`);
+  nextIn(startDefense,5000);commit();
 }
 function startDefense(){
-  clearLater();G.phase='defense';G.timerEnd=Date.now()+SEC.defense*1000;announce(LINES.defense(P(G.accused).name));scheduleBotChat();
+  if(G.phase!=='voteResult'||!G.accused)return;clearLater();G.phase='defense';G.timerEnd=Date.now()+SEC.defense*1000;announce(LINES.defense(P(G.accused).name));scheduleBotChat();
 }
 function startConfirm(){
   if(G.phase!=='defense')return;clearLater();
@@ -437,8 +442,8 @@ function resolveConfirm(){
   if(G.phase!=='confirm')return;clearLater();
   let yes=0,no=0;cvVoters().forEach(p=>{if(G.cv[p.id]===true)yes+=weight(p);else no+=weight(p)});
   G.cvResult={yes,no};G.phase='voteResult';G.tally=null;G.timerEnd=0;const v=P(G.accused);
-  if(yes>=no){v.alive=false;fx('gun');announce(`찬성 ${yes} · 반대 ${no} — `+LINES.executed(v.name));sendHistory(v.id);if(checkWin())return;later(startNight,7000)}
-  else{announce(`찬성 ${yes} · 반대 ${no} — `+LINES.spared(v.name));later(startNight,6000)}
+  if(yes>no){v.alive=false;fx('gun');announce(`찬성 ${yes} · 반대 ${no} — `+LINES.executed(v.name));sendHistory(v.id);if(checkWin())return;nextIn(startNight,7000);commit()}
+  else{announce(`찬성 ${yes} · 반대 ${no} — `+(yes===no?'찬반 동수라 ':'')+LINES.spared(v.name)+' 곧 밤이 됩니다.');nextIn(startNight,6000);commit()}
 }
 // 배신자: 접선 전에는 시민 팀으로 계산. 진짜 마피아가 전멸하면 시민 승리
 function winnerNow(){
@@ -540,7 +545,8 @@ function scheduleBotChat(){
       const span=Math.max(20,G.opt.discuss*.8)*1000;const n=1+Math.floor(Math.random()*3);
       for(let i=0;i<n;i++)botLater(b.id,'all',botDiscussLine,2500+Math.random()*span);
     }else if(ph==='defense'&&b.id===G.accused){
-      botLater(b.id,'all',()=>pick(BOT_LINES.defend),2000);botLater(b.id,'all',()=>pick(BOT_LINES.defend),12000+Math.random()*10000);
+      botLater(b.id,'all',()=>pick(BOT_LINES.defend),2000);botLater(b.id,'all',()=>pick(BOT_LINES.defend),8000+Math.random()*4000);
+      later(()=>handleMsg({type:'endDefense',pid:b.id}),16000+Math.random()*4000);
     }else if(ph==='vote'&&Math.random()<.3){
       botLater(b.id,'all',p=>{const v=G.votes[p.id];return v&&v!=='abstain'&&P(v)?`저는 ${P(v).name}님 찍었어요.`:null},6000+Math.random()*12000);
     }
@@ -735,7 +741,7 @@ const Client={
   },
   timeLeft(){const p=this.pub;return p&&p.timerEnd?Math.max(0,Math.ceil((p.timerEnd-(Date.now()+(p._off||0)))/1000)):null},
   tick(){
-    if(!this.pub)return;const t=this.timeLeft();const red=t!==null&&(['vote','confirm'].includes(this.pub.phase)||t<=10);
+    if(!this.pub)return;const t=this.timeLeft();const ph=this.pub.phase;const red=t!==null&&(['vote','confirm'].includes(ph)||(t<=10&&['night','discuss','defense','roles'].includes(ph)));
     const el=$('#tmr');if(el){el.textContent=t===null?'':fmt(t);el.className='timer'+(red?' red':'')}
     document.querySelectorAll('[data-tl]').forEach(x=>{x.textContent=t===null?'':fmt(t);x.classList.toggle('red',!!red)});
   },
@@ -867,14 +873,14 @@ const Client={
       if(me.role==='police'&&(me.police||[]).length)h+=`<div class="xs mute sec">조사 기록: ${me.police.map(r=>`${esc(r.name)} ${r.mafia?'마피아':'시민'}`).join(' · ')}</div>`;
       if(me.role==='traitor'&&!me.linked&&(me.tsearch||[]).length)h+=`<div class="xs mute sec">접선 시도: ${me.tsearch.map(r=>`${esc(r.name)} ${r.hit?'성공':'실패'}`).join(' · ')}</div>`;
     }
-    else if(ph==='day')h+=`<div class="center" style="margin:18px 0"><div class="big-ic gold">${ic('sun')}</div><div class="small mute" style="margin-top:8px">간밤의 결과를 확인하세요</div></div>`;
+    else if(ph==='day')h+=`<div class="center" style="margin:18px 0"><div class="big-ic gold">${ic('sun')}</div><div class="small mute" style="margin-top:8px">간밤의 결과를 확인하세요</div><div class="small" style="margin-top:10px">토론 시작까지 <b data-tl></b></div></div>`;
     else if(ph==='discuss'){const need=Math.floor(pub.aliveCount/2)+1;
       h+=`<div class="center" style="margin:8px 0 14px"><div class="bigtimer" data-tl></div><div class="small mute" style="margin-top:6px">채팅으로 누가 마피아인지 토론하세요</div></div>
         <button class="btn btn-gold w100 m-only" data-act="gochat">${ic('chat')} 채팅 열기</button><div class="gap"></div>
         <button class="btn w100 ${me.skip?'btn-red':''}" data-act="skip">${ic('skip')} ${me.skip?'바로 투표 동의함 (취소)':'토론 끝내고 바로 투표'} · ${pub.skipCount}/${need}</button>`}
     else if(ph==='defense'){const acc=pub.players.find(x=>x.id===pub.accused);
       h+=`<div class="center" style="margin:8px 0"><div class="eyebrow">ACCUSED</div><div style="font-size:2rem;font-weight:900" class="red">${esc(acc&&acc.name)}</div><div class="bigtimer" style="margin-top:12px" data-tl></div>
-        ${pub.accused===pid?'<div class="bold" style="margin-top:12px">채팅으로 최후의 변론을 하세요!</div><div class="gap"></div><button class="btn btn-red w100 m-only" data-act="gochat">채팅으로 변론하기</button>':'<div class="small mute" style="margin-top:10px">변론을 듣고 찬반 투표를 준비하세요</div>'}</div>`}
+        ${pub.accused===pid?'<div class="bold" style="margin-top:12px">채팅으로 최후의 변론을 하세요!</div><div class="gap"></div><button class="btn btn-red w100 m-only" data-act="gochat">채팅으로 변론하기</button><div class="gap"></div><button class="btn w100" data-act="enddef">변론 마치기 · 바로 찬반 투표</button>':'<div class="small mute" style="margin-top:10px">변론을 듣고 찬반 투표를 준비하세요</div>'}</div>`}
     else if(ph==='confirm'){const acc=pub.players.find(x=>x.id===pub.accused);
       if(pub.accused===pid)h+=`<div class="center" style="margin:16px 0"><div class="eyebrow">FINAL VOTE</div><div class="bold" style="margin-top:8px">나에 대한 찬반 투표 중</div><div class="mute small">${pub.doneCount} / ${pub.aliveCount}</div></div>`;
       else if(me.cv!==null&&me.cv!==undefined)h+=`<div class="center" style="margin:16px 0"><div class="big-ic em">${ic('check')}</div><div class="bold">투표 완료 (${me.cv?'찬성':'반대'})</div><div class="mute small">${pub.doneCount} / ${pub.aliveCount}</div></div>`;
@@ -888,6 +894,7 @@ const Client={
         <div class="grid2">${(pub.cands||[]).filter(id=>id!==pid).map(id=>{const p=pub.players.find(x=>x.id===id);return p?`<button class="pick" data-vote="${id}">${esc(p.name)}</button>`:''}).join('')}<button class="pick mute" data-vote="abstain">기권</button></div>
         <div class="center xs mute" style="margin-top:10px">누르는 즉시 확정 · 시간 안에 안 고르면 기권</div>`}
     else if(ph==='voteResult'){
+      if(pub.timerEnd)h+=`<div class="center small mute" style="margin-bottom:10px">다음 단계까지 <b data-tl></b></div>`;
       if(pub.tally){const t=pub.tally.t;const max=Math.max(1,...Object.values(t));
         h+=`<div class="card"><div class="hd" style="margin-bottom:6px">개표 결과</div>${Object.entries(t).sort((a,b)=>b[1]-a[1]).map(([id,v])=>{const p=pub.players.find(x=>x.id===id);
           return `<div class="tally"><span style="width:70px" class="small bold">${esc(p&&p.name)}</span><span class="bar"><i style="width:${v/max*100}%"></i></span><span class="small bold" style="width:22px;text-align:right">${v}</span></div>`}).join('')}
@@ -920,6 +927,7 @@ const Client={
     else if(a==='share')shareInvite();
     else if(a==='gochat')this.setTab('chat');
     else if(a==='skip')this.send({type:'skip'});
+    else if(a==='enddef')this.send({type:'endDefense'});
     else if(!host)return;
     else if(a==='autoroles'){G.autoRoles=!G.autoRoles;autoRoles();commit()}
     else if(a==='nds'){G.opt.noDoubleSelf=!G.opt.noDoubleSelf;commit()}
@@ -951,7 +959,7 @@ const Client={
     const bg=document.createElement('div');bg.className='sheet-bg';
     bg.innerHTML=`<div class="sheet"><b style="font-size:1.1rem">직업 설명</b><div class="gap"></div>
       ${['mafia','traitor','police','doctor','soldier','politician','citizen'].map(r=>`<div class="row" style="align-items:flex-start;padding:9px 0;border-bottom:1px solid var(--line)"><span class="${ROLE[r].c}" style="margin-top:2px">${ic(ROLE[r].i)}</span><div><b class="${ROLE[r].c}">${ROLE[r].n}</b><div class="small mute" style="margin-top:2px">${ROLE[r].d}</div></div></div>`).join('')}
-      <div class="small mute" style="margin-top:12px;line-height:1.55">진행: 직업 확인 → 밤(능력 사용) → 아침(결과 발표) → 토론(채팅) → 투표 → 최후의 변론 → 찬반 투표 → 다시 밤.<br>마피아를 모두 찾으면 시민 승리, 마피아 팀이 나머지 수 이상이 되면 마피아 승리.</div>
+      <div class="small mute" style="margin-top:12px;line-height:1.55">진행: 직업 확인 → 밤(능력 사용) → 아침(결과 발표) → 토론(채팅) → 투표 → 최후의 변론 → 찬반 투표(찬성이 더 많아야 처형) → 다시 밤.<br>마피아를 모두 찾으면 시민 승리, 마피아 팀이 나머지 수 이상이 되면 마피아 승리.</div>
       <button class="btn w100" style="margin-top:14px">닫기</button></div>`;
     document.body.appendChild(bg);bg.onclick=e=>{if(e.target===bg||e.target.closest('button'))bg.remove()};
   }
