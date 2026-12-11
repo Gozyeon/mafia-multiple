@@ -272,12 +272,12 @@ const LINES={
 };
 
 function newGame(me){
-  return {pin:newPin(),phase:'lobby',round:0,hostId:me.pid,players:[{id:me.pid,key:me.key,name:me.name,alive:true,role:null}],
-    roles:null,autoRoles:true,opt:{discuss:180,noDoubleSelf:true},picks:{},done:{},police:{},votes:{},revote:false,cands:null,tally:null,lastSelf:{},timerEnd:0,
+  return {pin:newPin(),phase:'lobby',round:0,target:8,hostId:me.pid,players:[{id:me.pid,key:me.key,name:me.name,alive:true,role:null}],
+    roles:{...BAL[8]},autoRoles:true,opt:{discuss:180,noDoubleSelf:true},picks:{},done:{},police:{},votes:{},revote:false,cands:null,tally:null,lastSelf:{},timerEnd:0,
     caption:'친구들에게 PIN을 알려주거나 초대 링크를 보내세요.',winner:null,errors:{},banned:{},hideDead:null,accused:null,cv:{},cvResult:null,contact:{},tsearch:{},shield:{},revealed:{},
     chat:[],chatSeq:0,fx:{n:0,k:null,t:0},skip:{}};
 }
-function autoRoles(){if(G.autoRoles)G.roles=BAL[G.players.length]?{...BAL[G.players.length]}:null}
+function autoRoles(){if(G.autoRoles)G.roles={...BAL[G.target]}}
 function fx(k){G.fx={n:G.fx.n+1,k,t:Date.now()}}
 function announce(text){G.caption=text;pushChat({ch:'sys',text});commit()}
 
@@ -316,7 +316,7 @@ function joinPlayer(m){
   const p=P(m.pid);
   if(p){if(p.key!==m.key)return '참가자 정보가 맞지 않습니다.';if(p.left)return '이미 게임에서 나간 참가자입니다.';return null}
   if(G.phase!=='lobby')return '이미 게임이 진행 중입니다. 끝난 뒤 다시 들어와 주세요.';
-  if(G.players.length>=MAX_PLAYERS)return `방이 가득 찼습니다(최대 ${MAX_PLAYERS}명).`;
+  if(G.players.length>=G.target)return `방이 가득 찼습니다(${G.target}명).`;
   if(G.players.some(x=>x.name===name))return '이미 사용 중인 닉네임입니다.';
   G.players.push({id:m.pid,key:m.key,name,alive:true,role:null});autoRoles();
   announce(`${name}님이 입장했습니다.`);return null;
@@ -362,6 +362,7 @@ function handleMsg(m){
 function startGame(){
   const n=G.players.length;
   if(n<4)return toast('4명 이상 모여야 시작할 수 있어요.');
+  if(n!==G.target)return toast(`참여자 ${n}명 / 참가 가능 ${G.target}명 — 인원이 다 차야 시작할 수 있어요.`);
   if(!G.roles||sumRoles(G.roles)!==n)return toast(`직업 수(${sumRoles(G.roles)})와 인원(${n})이 달라요.`);
   if(G.roles.mafia<1)return toast('마피아는 최소 1명이어야 해요.');
   if(G.roles.mafia*2>=n)return toast('마피아가 너무 많아요.');
@@ -495,14 +496,14 @@ function botActOne(p){
 }
 function scheduleBots(){alive().filter(p=>p.bot).forEach(p=>later(()=>botActOne(P(p.id)),2500+Math.random()*8000))}
 const BOTNAMES=['철수','영희','민수','지영','현우','수진','도윤','서연','하준','지아'];
-function addBot(){if(G.phase!=='lobby'||G.players.length>=MAX_PLAYERS)return;const n=BOTNAMES.find(n=>!G.players.some(p=>p.name===n))||('봇'+uid().slice(0,3));
+function addBot(){if(G.phase!=='lobby'||G.players.length>=G.target)return toast('참가 가능 인원이 다 찼어요.');const n=BOTNAMES.find(n=>!G.players.some(p=>p.name===n))||('봇'+uid().slice(0,3));
   G.players.push({id:'bot_'+uid(),key:'',name:n,alive:true,role:null,bot:true});autoRoles();announce(`${n}(봇)님이 입장했습니다.`)}
 
 /* --- 상태 전송 --- */
 function pubState(){
   const end=G.phase==='end';const shown=G.players.filter(shownAlive);
   const doneCount=G.phase==='night'?alive().filter(p=>G.done[p.id]).length:G.phase==='vote'?alive().filter(p=>p.id in G.votes).length:G.phase==='confirm'?cvVoters().filter(p=>p.id in G.cv).length:0;
-  return {now:Date.now(),pin:G.pin,hostId:G.hostId,phase:G.phase,round:G.round,caption:G.caption,timerEnd:G.timerEnd,winner:G.winner,revote:G.revote,cands:G.cands,accused:G.accused,
+  return {now:Date.now(),pin:G.pin,target:G.target,hostId:G.hostId,phase:G.phase,round:G.round,caption:G.caption,timerEnd:G.timerEnd,winner:G.winner,revote:G.revote,cands:G.cands,accused:G.accused,
     tally:G.tally,cvResult:G.cvResult,roles:G.roles,autoRoles:G.autoRoles,opt:G.opt,fx:G.fx,
     skipCount:alive().filter(p=>G.skip[p.id]).length,
     players:G.players.map(p=>({id:p.id,name:p.name,alive:shownAlive(p),left:!!p.left,bot:!!p.bot,
@@ -760,21 +761,24 @@ const Client={
   viewLobby(pub,isHost){
     const n=pub.players.length;let h=`<div class="card center"><div class="eyebrow">ROOM PIN</div><div class="pin" style="margin:8px 0 12px">${esc(pub.pin)}</div>
       <button class="btn btn-gold w100" data-act="share">${ic('share')} 초대 링크 보내기</button></div>`;
-    h+=`<div class="sec"><div class="hd">입장한 사람<span class="mute small" style="margin-left:auto">${n} / ${MAX_PLAYERS}명 · 4명부터 시작</span></div>${this.gridHTML(pub,isHost,{})}</div>`;
+    const left=pub.target-n;
+    h+=`<div class="sec"><div class="hd">참여자<span style="margin-left:auto;font-size:1.15rem" class="bold"><span class="${left?'':'em'}">${n}</span><span class="mute"> / ${pub.target}명</span></span></div>${this.gridHTML(pub,isHost,{})}
+      <div class="center small ${left?'mute':'em'}" style="margin-top:12px">${left>0?`${left}명 더 들어오면 시작할 수 있어요`:'인원이 다 찼어요!'}</div></div>`;
     if(!isHost){
       h+=`<div class="card sec"><div class="hd">이번 판 직업</div>${pub.roles?`<div class="small">${ROLE_ORDER.filter(r=>pub.roles[r]).map(r=>`<span class="${ROLE[r].c}">${ROLE[r].n} ${pub.roles[r]}</span>`).join(' · ')}</div>`:'<div class="small mute">4명 이상 모이면 정해져요</div>'}
-        <div class="small mute" style="margin-top:6px">토론 ${fmt(pub.opt.discuss)}</div></div>
+        <div class="small mute" style="margin-top:6px">참가 가능 ${pub.target}명 · 토론 ${fmt(pub.opt.discuss)}</div></div>
         <div class="center small mute" style="margin-top:18px">방장이 시작할 때까지 기다려 주세요. 기다리는 동안 채팅할 수 있어요.</div>`;
       return h;
     }
-    const roles=pub.roles||{...R0};const total=sumRoles(roles);const ok=n>=4&&total===n&&roles.mafia>=1&&roles.mafia*2<n;
-    h+=`<div class="card sec"><div class="hd">직업 배분<span style="margin-left:auto" class="small ${total===n?'em':'red'}">${total} / ${n}명</span></div>
+    const roles=pub.roles||{...R0};const total=sumRoles(roles);const ok=n>=4&&n===pub.target&&total===n&&roles.mafia>=1&&roles.mafia*2<n;
+    h+=`<div class="card sec"><div class="hd">참가 가능 인원<span class="mute small" style="margin-left:auto">참여자 수보다 적게는 못 줄여요</span></div><div class="row" style="flex-wrap:wrap">${[4,5,6,7,8,9,10].map(k=>`<button class="chip ${pub.target===k?'on':''}" data-target="${k}" ${k<n?'disabled style="opacity:.3"':''}>${k}명</button>`).join('')}</div></div>
+    <div class="card sec"><div class="hd">직업 배분<span style="margin-left:auto" class="small ${total===pub.target?'em':'red'}">직업 ${total} / ${pub.target}명</span></div>
       ${ROLE_ORDER.map(r=>`<div class="stepper"><span class="${ROLE[r].c}">${ic(ROLE[r].i)}</span><span class="grow bold small">${ROLE[r].n}</span>
         <button class="sbtn" data-role="${r}" data-d="-1">−</button><span class="n">${roles[r]||0}</span><button class="sbtn" data-role="${r}" data-d="1">+</button></div>`).join('')}
       <div class="row" style="margin-top:10px"><button class="chip ${pub.autoRoles?'on':''}" data-act="autoroles">인원에 맞춰 자동</button></div></div>
     <div class="card sec"><div class="hd">토론 시간</div><div class="row" style="flex-wrap:wrap">${[60,120,180,300].map(s=>`<button class="chip ${pub.opt.discuss===s?'on':''}" data-disc="${s}">${s/60}분</button>`).join('')}</div>
       <div class="row" style="margin-top:12px"><button class="chip ${pub.opt.noDoubleSelf?'on':''}" data-act="nds">의사 연속 자기 치료 금지</button></div></div>
-    <div class="gap"></div><button class="btn btn-red w100" data-act="start" ${ok?'':'disabled'} style="padding:1rem">게임 시작</button>
+    <div class="gap"></div><button class="btn btn-red w100" data-act="start" ${ok?'':'disabled'} style="padding:1rem">${n<pub.target?`게임 시작 (${n}/${pub.target}명)`:'게임 시작'}</button>
     <div class="row" style="margin-top:12px;justify-content:center"><button class="btn btn-sm" data-act="bot">${ic('bot')} 테스트용 봇 추가</button></div>
     <div class="small mute center" style="margin-top:16px;line-height:1.5">방장 폰이 게임 서버 역할을 해요.<br>게임 중에는 이 화면을 켜 두세요. 다른 앱으로 나가면 진행이 멈출 수 있어요.</div>`;
     return h;
@@ -849,6 +853,7 @@ const Client={
     const host=sess.host&&G;
     if(t.dataset.kick&&host){kickPlayer(t.dataset.kick);return}
     if(t.dataset.role&&host){const r=t.dataset.role,d=+t.dataset.d;G.roles=G.roles||{...R0};G.roles[r]=Math.max(0,(G.roles[r]||0)+d);G.autoRoles=false;commit();return}
+    if(t.dataset.target&&host){const k=+t.dataset.target;if(k<G.players.length)return toast('이미 들어온 사람보다 적게는 못 줄여요.');G.target=k;autoRoles();commit();return}
     if(t.dataset.disc&&host){G.opt.discuss=+t.dataset.disc;commit();return}
     const a=t.dataset.act;
     if(a==='reveal'){this.reveal=!this.reveal;this.render()}
@@ -907,7 +912,7 @@ function createRoom(){
   startHost();
 }
 function startHost(){
-  H.conns={};Client.mount();Client.send=m=>handleMsg({...m,pid:sess.pid});hostOpen();startHostTick();commit();sendHistory(sess.pid);recoverHost();
+  G.target=G.target||8;H.conns={};Client.mount();Client.send=m=>handleMsg({...m,pid:sess.pid});hostOpen();startHostTick();commit();sendHistory(sess.pid);recoverHost();
 }
 function joinRoom(){
   const name=readName();if(!name)return;const pin=($('#hPin').value||'').trim();
